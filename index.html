@@ -395,6 +395,7 @@ body.colab [onclick*="opCambiarVista"],body.colab [onclick*="fRegTrim"],body.col
     <button class="btn btn-secondary ct-tab" onclick="ctTab('imp',this)">Impuestos</button>
     <button class="btn btn-secondary ct-tab" onclick="ctTab('cierre',this)">Cierre y apertura</button>
     <button class="btn btn-secondary ct-tab" onclick="ctTab('revision',this)">Revisión</button>
+    <button class="btn btn-secondary ct-tab" onclick="ctTab('libros',this)">Libros oficiales</button>
   </div>
   <div id="ctBox"></div>
 </div>
@@ -889,6 +890,7 @@ function ctRender(){
     else if(t==="imp")ctImpuestos(box,cid);
     else if(t==="cierre")ctCierre(box,cid);
     else if(t==="revision")ctRevision(box,cid);
+    else if(t==="libros")ctLibros(box,cid);
   }catch(e){console.error(e);box.innerHTML="<div style='color:#DC2626;'>Error: "+ctEsc(e.message)+"</div>";}
 }
 
@@ -991,7 +993,8 @@ function ctMayor(box,cid){
     "<div id='ctMayRes' style='display:none;position:absolute;z-index:50;left:0;right:0;top:100%;max-height:320px;overflow:auto;background:#fff;border:1px solid var(--gray-200,#e5e7eb);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);margin-top:2px;'></div></div>"+
     "<button class='btn btn-secondary' title='Cuenta siguiente' onclick='ctMayIr(1)'"+(ix<0||ix>=lista.length-1?" disabled":"")+">&#9654;</button>"+
     "<span style='font-size:12px;color:var(--gray-400);'>"+(ix+1)+" de "+lista.length+"</span>"+
-    "<button class='btn btn-secondary' onclick='ctExpMayor()'>&#8681; Excel</button></div>";
+    "<button class='btn btn-secondary' onclick='ctExpMayor()'>&#8681; Excel</button>"+
+    (sel?"<button class='btn btn-secondary' title='Pasar todos los apuntes de esta cuenta a otra' onclick='ctCambiarCuenta()'>&#8644; Cambiar cuenta</button>":"")+"</div>";
   if(!sel){box.innerHTML=html+"<div class='empty'><div>Sin movimientos.</div></div>";return;}
   let saldo=0,rows="",td=0,th=0;
   as.forEach(a=>(a.lineas||[]).forEach(l=>{if(l.c!==sel)return;
@@ -1029,14 +1032,44 @@ function ctMayTecla(e){
 }
 function ctMayElige(c){window._ctMayorCta=c;ctRender();}
 function ctMayIr(k){const L=window._ctMayLista||[];const i=L.findIndex(x=>x.c===window._ctMayorCta);const j=(i<0?0:i)+k;if(L[j])ctMayElige(L[j].c);}
+// Pasar todos los apuntes de una cuenta a otra (asientos guardados del cliente en el año del periodo).
+// Los asientos de facturas no se tocan: salen de la factura y se corrigen en ella o en la ficha del proveedor/cliente.
+async function ctCambiarCuenta(){
+  const cid=document.getElementById("ctCli").value,P=ctPeriodo(),orig=window._ctMayorCta;
+  if(!cid||!orig){alert("Elige primero la cuenta en el Mayor.");return;}
+  let dest=prompt("Pasar todos los apuntes de la cuenta "+orig+" · "+ctNombre(cid,orig)+" (año "+P.anio+") a la cuenta:\n\nEscríbela con todos sus dígitos, por ejemplo 57200001.","");
+  if(dest===null)return;
+  dest=ctNorm(dest);
+  if(dest.length<3){alert("Escribe una cuenta válida (solo números).");return;}
+  if(dest===orig){alert("Es la misma cuenta.");return;}
+  const guardados=(window.WAS||[]).filter(a=>a.cid===cid&&String(a.fecha||"").slice(0,4)===String(P.anio)&&(a.lineas||[]).some(l=>l.c===orig));
+  const deFacturas=ctAsientos(cid,P.anio).filter(a=>a.origen==="factura"&&(a.lineas||[]).some(l=>l.c===orig)).length;
+  if(!guardados.length){alert("No hay asientos que cambiar en la "+orig+(deFacturas?": sus "+deFacturas+" apuntes vienen de facturas y se corrigen en la factura o en la ficha de la cuenta.":"."));return;}
+  if(!confirm("Se cambiará la cuenta "+orig+" por "+dest+" · "+ctNombre(cid,dest)+" en "+guardados.length+" asiento(s) de "+P.anio+"."+
+    (deFacturas?"\n\n"+deFacturas+" apunte(s) vienen de facturas y NO se cambian.":"")+"\n\n¿Seguir?"))return;
+  const ahora=new Date().toISOString();let ok=0;
+  for(const a of guardados){
+    const rec={...a,lineas:(a.lineas||[]).map(l=>l.c===orig?{...l,c:dest}:l),modificado:ahora};
+    delete rec.num;
+    if(await ctSave("conta_asientos",a.id,rec))ok++;else break;
+  }
+  alert("Hecho: "+ok+" de "+guardados.length+" asiento(s) pasados a la "+dest+".");
+  window._ctMayorCta=dest;ctRender();
+}
 function ctVerMayor(c){window._ctMayorCta=c;const b=[...document.querySelectorAll(".ct-tab")].find(x=>/ctTab\('mayor'/.test(x.getAttribute("onclick")||""));if(b)b.click();}
 function ctExpMayor(){
   const cid=document.getElementById("ctCli").value,P=ctPeriodo();const cn=(window.WC||[]).find(c=>c.id===cid)||{};
   const as=ctAsientos(cid,P.anio);const ctas=new Set();as.forEach(a=>(a.lineas||[]).forEach(l=>ctas.add(l.c)));
   const aoa=[["Cuenta","Nombre","Asiento","Fecha","Concepto","Debe","Haber","Saldo"]];
-  [...ctas].sort().forEach(c=>{let s=0;as.forEach(a=>(a.lineas||[]).forEach(l=>{if(l.c!==c||a.fecha>P.hasta)return;s+=(l.d||0)-(l.h||0);if(a.fecha>=P.desde)aoa.push([c,ctNombre(cid,c),a.num,ctFD(a.fecha),a.concepto||"",l.d||0,l.h||0,_r2c(s)]);}));});
+  ctMayorDatos(cid,P).forEach(m=>{if(m.ant)aoa.push([m.c,m.n,"","","Saldo anterior","","",_r2c(m.ant)]);m.L.forEach(x=>aoa.push([m.c,m.n,x.num,ctFD(x.fecha),x.concepto,x.d,x.h,_r2c(x.s)]));aoa.push([m.c,m.n,"","","Total cuenta",_r2c(m.td),_r2c(m.th),_r2c(m.fin)],[]);});
   ctXlsx([["Mayor",aoa,[11,28,8,11,40,12,12,12]]],"Mayor_"+(cn.nombre||"")+"_"+P.txt);
 }
+
+// Mayor de todas las cuentas del periodo: saldo anterior (desde el 1 de enero), movimientos, totales y saldo final
+function ctMayorDatos(cid,P){const as=ctAsientos(cid,P.anio),M={};
+  as.forEach(a=>{if(a.fecha>P.hasta)return;(a.lineas||[]).forEach(l=>{const c=l.c;const m=M[c]=M[c]||{c,n:ctNombre(cid,c),ant:0,L:[],td:0,th:0};
+    if(a.fecha<P.desde){m.ant+=(l.d||0)-(l.h||0);return;}m.td+=l.d||0;m.th+=l.h||0;m.L.push({num:a.num,fecha:a.fecha,concepto:a.concepto||"",d:l.d||0,h:l.h||0});});});
+  return Object.values(M).sort((a,b)=>a.c.localeCompare(b.c)).map(m=>{let s=m.ant;m.L.forEach(x=>{s+=x.d-x.h;x.s=s;});m.fin=s;return m;}).filter(m=>m.L.length||Math.abs(m.ant)>0.004);}
 
 // ---------- Sumas y saldos ----------
 function ctSumasDatos(cid,P,niv){
@@ -1144,6 +1177,52 @@ function ctExpBalance(){
   const pyg=[["Pérdidas y ganancias "+P.txt,""],...B.pyg.slice(0,9).map(r),["A) RESULTADO DE EXPLOTACIÓN",_r2c(B.resExp)],...B.pyg.slice(9,11).map(r),["B) RESULTADO FINANCIERO",_r2c(B.resFin)],["C) RESULTADO ANTES DE IMPUESTOS",_r2c(B.resAI)],r(B.pyg[11]),["D) RESULTADO DEL EJERCICIO",_r2c(B.resEj)]];
   ctXlsx([["Balance",bal,[60,16]],["PyG",pyg,[60,16]]],"Balance_PyG_"+(cn.nombre||"")+"_"+P.txt);
 }
+
+// ---------- Libros oficiales (Excel y PDF): Diario, Mayor, Sumas y saldos trimestrales, Inventarios y Cuentas anuales ----------
+function ctLibros(box,cid){const P=ctPeriodo(),cn=(window.WC||[]).find(c=>c.id===cid)||{};
+  const L=[["diario","Libro Diario","Todos los asientos numerados por orden de fecha, con cuenta, concepto, debe y haber."],
+    ["mayor","Libro Mayor","Todas las cuentas con movimientos: saldo anterior, apuntes, totales y saldo final."],
+    ["sumas","Balances de sumas y saldos trimestrales","Acumulados al final de cada trimestre del periodo (subcuentas)."],
+    ["inventario","Libro de Inventarios y Cuentas Anuales","Balances de comprobación trimestrales, inventario de cierre (saldos de los grupos 1 a 5) y balance de situación y cuenta de pérdidas y ganancias."]];
+  box.innerHTML="<div style='font-size:13px;color:var(--gray-600);margin-bottom:10px;'><b>"+ctEsc(cn.nombre||"")+"</b>"+(cn.nif?" · NIF "+ctEsc(cn.nif):"")+" · "+P.txt+". Elige el año y, si quieres, el trimestre arriba. En PDF se abre la versión para imprimir: elige «Guardar como PDF».</div>"+
+    "<div class='tabla-wrapper'><table><thead><tr><th>Libro</th><th>Contenido</th><th></th></tr></thead><tbody>"+
+    L.map(([k,t,d])=>"<tr><td style='font-weight:600;white-space:nowrap;'>"+t+"</td><td style='font-size:12px;color:var(--gray-600);'>"+d+"</td><td style='white-space:nowrap;'><button class='btn btn-secondary btn-sm' onclick=\"ctLibro('"+k+"','xlsx')\">&#8681; Excel</button> <button class='btn btn-secondary btn-sm' onclick=\"ctLibro('"+k+"','pdf')\">&#128438; PDF</button></td></tr>").join("")+
+    "<tr><td style='font-weight:600;'>Libros registro de IVA</td><td style='font-size:12px;color:var(--gray-600);'>Facturas emitidas y recibidas: en Facturas, filtra el cliente y el año y pulsa «Registro».</td><td></td></tr></tbody></table></div>"+
+    "<div style='font-size:11px;color:var(--gray-400);margin-top:8px;'>Para legalizar en el Registro Mercantil (Legalia 2), el Diario y el de Inventarios y Cuentas Anuales se presentan en el plazo de 4 meses desde el cierre del ejercicio. Revisa antes la pestaña Revisión: los libros salen con lo que haya en la contabilidad en ese momento.</div>";}
+function ctTrimestres(P){const A=P.anio,ini=parseInt(P.desde.slice(5,7),10),fin=parseInt(P.hasta.slice(5,7),10),out=[];
+  for(let t=1;t<=4;t++){const mf=t*3;if(mf<ini||mf-2>fin)continue;out.push({t,txt:t+"T "+A,hasta:A+"-"+["03-31","06-30","09-30","12-31"][t-1]});}return out;}
+function ctLibro(k,fmt){const cid=document.getElementById("ctCli").value,P=ctPeriodo(),cn=(window.WC||[]).find(c=>c.id===cid)||{};if(!cid)return;
+  const tit={diario:"Libro Diario",mayor:"Libro Mayor",sumas:"Balances de sumas y saldos",inventario:"Libro de Inventarios y Cuentas Anuales"}[k];
+  const E=v=>Math.abs(v)<0.005?"":Number(v).toLocaleString("es-ES",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const secciones=[];   // [{titulo, cab:[...], filas:[[...]], tipos:[] (n = número), anchos:[]}]
+  if(k==="diario"){const as=ctAsientos(cid,P.anio).filter(a=>a.fecha>=P.desde&&a.fecha<=P.hasta);let td=0,th=0;const F=[];
+    as.forEach(a=>{F.push({cls:"as",v:[a.num,ctFD(a.fecha),"",a.concepto||"","",""]});(a.lineas||[]).forEach(l=>{td+=l.d||0;th+=l.h||0;F.push({v:["","",l.c,ctNombre(cid,l.c),_r2c(l.d),_r2c(l.h)]});});});
+    F.push({cls:"tot",v:["","","","TOTAL DIARIO ("+as.length+" asientos)",_r2c(td),_r2c(th)]});
+    secciones.push({titulo:"",cab:["Asiento","Fecha","Cuenta","Concepto / nombre de la cuenta","Debe","Haber"],F,num:[4,5],anchos:[8,11,11,50,14,14]});}
+  if(k==="mayor"){const F=[];ctMayorDatos(cid,P).forEach(m=>{F.push({cls:"as",v:[m.c+" · "+m.n,"","","","",""]});if(m.ant)F.push({v:["","","Saldo anterior","","",_r2c(m.ant)]});
+      m.L.forEach(x=>F.push({v:[x.num,ctFD(x.fecha),x.concepto,_r2c(x.d),_r2c(x.h),_r2c(x.s)]}));F.push({cls:"tot",v:["","","Total "+m.c,_r2c(m.td),_r2c(m.th),_r2c(m.fin)]});});
+    secciones.push({titulo:"",cab:["Asiento","Fecha","Concepto","Debe","Haber","Saldo"],F,num:[3,4,5],anchos:[8,11,52,14,14,14]});}
+  const sumasT=()=>ctTrimestres(P).map(q=>{const R=ctSumasDatos(cid,{anio:P.anio,hasta:q.hasta,desde:P.anio+"-01-01"},"sub");const T=R.reduce((t,r)=>({d:t.d+r.d,h:t.h+r.h,sd:t.sd+r.sd,sa:t.sa+r.sa}),{d:0,h:0,sd:0,sa:0});
+      return {titulo:"Balance de sumas y saldos acumulado a "+ctFD(q.hasta)+" ("+q.txt+")",hoja:q.txt,cab:["Cuenta","Nombre","Sumas debe","Sumas haber","Saldo deudor","Saldo acreedor"],
+        F:R.map(r=>({v:[r.c,r.n,_r2c(r.d),_r2c(r.h),_r2c(r.sd),_r2c(r.sa)]})).concat([{cls:"tot",v:["","TOTALES",_r2c(T.d),_r2c(T.h),_r2c(T.sd),_r2c(T.sa)]}]),num:[2,3,4,5],anchos:[11,40,14,14,14,14]};});
+  if(k==="sumas")sumasT().forEach(x=>secciones.push(x));
+  if(k==="inventario"){sumasT().forEach(x=>secciones.push(x));
+    const R=ctSumasDatos(cid,{anio:P.anio,hasta:P.hasta},"sub").filter(r=>/^[1-5]/.test(r.c)&&Math.abs(r.sd-r.sa)>0.004);
+    secciones.push({titulo:"Inventario de cierre a "+ctFD(P.hasta)+" (saldos de las cuentas de balance)",hoja:"Inventario",cab:["Cuenta","Nombre","","","Saldo deudor","Saldo acreedor"],F:R.map(r=>({v:[r.c,r.n,"","",_r2c(r.sd),_r2c(r.sa)]})),num:[4,5],anchos:[11,52,2,2,14,14]});
+    const B=ctBalanceDatos(cid,P),rr=x=>({cls:x[1]==null?"as":"",v:[x[0],"","","","",x[1]==null?"":_r2c(x[1])]});
+    secciones.push({titulo:"Balance de situación a "+ctFD(P.hasta),hoja:"Balance",cab:["Partida","","","","","Importe"],F:B.activo.map(rr).concat([{cls:"tot",v:["TOTAL ACTIVO","","","","",_r2c(B.tA)]}],B.pn.map(rr),[{cls:"tot",v:["TOTAL PATRIMONIO NETO Y PASIVO","","","","",_r2c(B.tP)]}]),num:[5],anchos:[60,1,1,1,1,16]});
+    const pg=B.pyg.slice(0,9).map(rr).concat([{cls:"tot",v:["A) RESULTADO DE EXPLOTACIÓN","","","","",_r2c(B.resExp)]}],B.pyg.slice(9,11).map(rr),[{cls:"tot",v:["B) RESULTADO FINANCIERO","","","","",_r2c(B.resFin)]},{cls:"tot",v:["C) RESULTADO ANTES DE IMPUESTOS","","","","",_r2c(B.resAI)]}],[rr(B.pyg[11])],[{cls:"tot",v:["D) RESULTADO DEL EJERCICIO","","","","",_r2c(B.resEj)]}]);
+    secciones.push({titulo:"Cuenta de pérdidas y ganancias ("+P.txt+")",hoja:"PyG",cab:["Partida","","","","","Importe"],F:pg,num:[5],anchos:[60,1,1,1,1,16]});}
+  const nomF=tit+"_"+(cn.nombre||"")+"_"+P.txt;
+  if(fmt==="xlsx"){const H=secciones.map((x,i)=>[(x.hoja||tit).slice(0,31),[[tit+" · "+(cn.nombre||"")+(cn.nif?" · NIF "+cn.nif:"")+" · "+P.txt],x.titulo?[x.titulo]:[],x.cab].concat(x.F.map(f=>f.v)),x.anchos]);ctXlsx(H,nomF);return;}
+  const css="@page{size:A4;margin:14mm 10mm 16mm 10mm;@bottom-right{content:'Página ' counter(page) ' de ' counter(pages);font:8pt Arial;color:#555}@bottom-left{content:'"+String(cn.nombre||"").replace(/'/g,"")+" · "+tit+" · "+P.txt+"';font:8pt Arial;color:#555}}"+
+    "body{font:8.5pt Arial,Helvetica,sans-serif;color:#111;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:13pt;margin:0 0 2px}h2{font-size:10pt;margin:14px 0 4px;page-break-after:avoid}.sub{color:#444;margin-bottom:8px}table{width:100%;border-collapse:collapse;table-layout:fixed}td{overflow-wrap:anywhere}thead{display:table-header-group}th{background:#1F3864;color:#fff;text-align:left;padding:3px 4px;font-size:8pt}td{padding:2px 4px;border-bottom:1px solid #e5e7eb;vertical-align:top}td.n{text-align:right;white-space:nowrap}tr.as td{background:#f1f5f9;font-weight:bold}tr.tot td{font-weight:bold;border-top:1.5px solid #333;background:#fafafa}tr{page-break-inside:avoid}.salto{page-break-before:always}";
+  const html="<!doctype html><html><head><meta charset='utf-8'><title>"+ctEsc(nomF)+"</title><style>"+css+"</style></head><body><h1>"+tit+"</h1><div class='sub'>"+ctEsc(cn.nombre||"")+(cn.nif?" · NIF "+ctEsc(cn.nif):"")+" · Ejercicio "+P.anio+(P.txt!==P.anio?" · "+P.txt:"")+" · Del "+ctFD(P.desde)+" al "+ctFD(P.hasta)+"</div>"+
+    secciones.map((x,i)=>(i&&x.titulo?"<div class='salto'></div>":"")+(x.titulo?"<h2>"+ctEsc(x.titulo)+"</h2>":"")+"<table><colgroup>"+(()=>{const t=x.anchos.reduce((a,b)=>a+b,0);return x.anchos.map(w=>"<col style='width:"+(w*100/t).toFixed(1)+"%'>").join("");})()+"</colgroup><thead><tr>"+x.cab.map((c,j)=>"<th"+(x.num.includes(j)?" style='text-align:right'":"")+">"+ctEsc(c)+"</th>").join("")+"</tr></thead><tbody>"+
+      x.F.map(f=>(f.cls==="as"&&f.v.slice(1).every(v=>v===""||v==null))?"<tr class='as'><td colspan='"+x.cab.length+"'>"+ctEsc(String(f.v[0]))+"</td></tr>":"<tr"+(f.cls?" class='"+f.cls+"'":"")+">"+f.v.map((v,j)=>"<td"+(x.num.includes(j)?" class='n'":"")+">"+(x.num.includes(j)&&typeof v==="number"?E(v):ctEsc(v==null?"":String(v)))+"</td>").join("")+"</tr>").join("")+"</tbody></table>").join("")+
+    "<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>";
+  const w=window.open("","_blank");if(!w){alert("El navegador ha bloqueado la ventana. Permite las ventanas emergentes para esta página.");return;}w.document.open();w.document.write(html);w.document.close();}
+window.ctLibros=ctLibros;window.ctLibro=ctLibro;window.ctMayorDatos=ctMayorDatos;
 
 // ---------- Banco: importar extracto (Norma 43, Excel o CSV) y proponer asientos ----------
 function ctBanco(box,cid){
@@ -1404,12 +1483,14 @@ function ctImportAsientos(input){
   rd.onload=async e=>{
     try{
       const wb=XLSX.read(new Uint8Array(e.target.result),{type:"array"});
-      const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:""});
-      let hi=-1,M={};
+      // Busca la hoja con las columnas (el Excel contable de Laboral las tiene en la hoja «Asiento», no en la primera)
+      let rows=[];for(const sn of wb.SheetNames){rows=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:""});
+      var hi=-1,M={};
       for(let i=0;i<Math.min(rows.length,25);i++){const n=rows[i].map(_impNorm);
         const a=n.findIndex(x=>/^(asiento|n asiento|num asiento|numero asiento)$/.test(x)),c=n.findIndex(x=>/^(cuenta|subcuenta|cod cuenta)$/.test(x));
         if(a>-1&&c>-1){hi=i;M.a=a;M.c=c;M.f=n.findIndex(x=>/^fecha/.test(x));M.t=n.findIndex(x=>/^(titulo|nombre|titulo cuenta|nombre cuenta)/.test(x));
           M.k=n.findIndex(x=>/^(concepto|descripcion|observaciones)/.test(x));M.d=n.findIndex(x=>/^debe/.test(x));M.h=n.findIndex(x=>/^haber/.test(x));break;}}
+      if(hi>-1&&M.f>-1&&M.d>-1&&M.h>-1)break;}
       if(hi<0||M.f<0||M.d<0||M.h<0)throw new Error("no encuentro las columnas ASIENTO, FECHA, CUENTA, DEBE y HABER");
       const G={},orden=[],nombres={},avisos=[];
       for(let i=hi+1;i<rows.length;i++){const r=rows[i];const n=String(r[M.a]).trim();const c=ctNorm(r[M.c]);if(!n||!c)continue;
@@ -5142,6 +5223,12 @@ async function fxEmitirDoc(doc) {
   }
   FX.usados = FX.usados || {}; FX.usados[cid + "|" + ser + "|" + anio] = n;
   if (doc.tipo === "R" && doc.rectifica) await window.fsSetDoc(window.fsDoc(window.db, "fact_emitidas", doc.rectifica.id), { rectificadaPor: numero }, { merge: true });
+  // Si era un borrador preparado solo (cuotas recurrentes), cierra su tarea de la app Despacho cuando ya no quedan borradores de esa tanda
+  try {
+    window._fxEmiSes = window._fxEmiSes || new Set(); window._fxEmiSes.add(doc.id);
+    if (doc.tarea && !(window.WFX || []).some((f) => f.tarea === doc.tarea && f.estado === "borrador" && !window._fxEmiSes.has(f.id)))
+      await window.fsSetDoc(window.fsDoc(window.db, "tasks", doc.tarea), { estado: "Completada", modificado: new Date().toISOString() }, { merge: true });
+  } catch (er) { console.warn("No se pudo cerrar la tarea de facturas", er); }
   return doc;
 }
 window.fxGuardar = async function (emitir) {
@@ -5618,7 +5705,7 @@ window.frAyuda = function () {
 };
 function frHtml(cid) {
   const L = frDeEmisor(cid).sort((a, b) => String(a.proxima).localeCompare(String(b.proxima)));
-  let h = "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'><div style='font-size:12px;color:var(--gray-600);'>Facturas que se repiten (cuotas). Cuando llega la fecha te avisa y prepara los borradores; tú los revisas y los emites.</div><button class='btn btn-primary' onclick='frNueva()'>+ Nueva cuota recurrente</button></div>";
+  let h = "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'><div style='font-size:12px;color:var(--gray-600);'>Facturas que se repiten (cuotas). El día que toca, a las 04:30, se preparan solos los borradores, te llega un aviso al móvil y una tarea en Despacho; tú los revisas, añades lo que haga falta y los emites.</div><div style='display:flex;gap:6px;'><button class='btn btn-secondary' onclick=\"frUltimoTodas('" + cid + "')\" title='Pone todas las cuotas de este emisor el último día del mes'>📅 Todas a último día del mes</button><button class='btn btn-primary' onclick='frNueva()'>+ Nueva cuota recurrente</button></div></div>";
   if (!L.length) return h + "<div class='empty'>No hay cuotas recurrentes. Crea una o, desde una factura emitida, pulsa 🔁.</div>";
   const per = (k) => (FR_PER.find((x) => x[0] === String(k)) || [, "?"])[1];
   return h + "<div class='card' style='padding:0;overflow:auto;'><table><thead><tr><th>Cliente</th><th>Concepto</th><th style='text-align:right;'>Total</th><th>Periodicidad</th><th>Próxima</th><th>Estado</th><th></th></tr></thead><tbody>" +
@@ -5630,7 +5717,7 @@ function frHtml(cid) {
         "<td style='white-space:nowrap;'>" + b("✎", "frAbrir", "Editar") + b(r.activa === false ? "▶" : "⏸", "frPausar", r.activa === false ? "Reanudar" : "Pausar") + b("✕", "frBorrar", "Borrar la cuota (no toca las facturas ya hechas)") + "</td></tr>"; }).join("") +
     "</tbody></table></div>";
 }
-window.frNueva = function () { if (!fxEmisor(FX.emi)) return fxConfig(); FX.ed = { ...fxVacia(FX.emi), _rec: true, periodo: "1", proxima: fxHoy(), dia: "", hasta: "", activa: true, lineas: [{ d: "Cuota de asesoría {periodo}", c: "1", p: "", dto: "", iva: "21" }] }; fxPintaEditor(); setTimeout(frAyuda, 50); };
+window.frNueva = function () { if (!fxEmisor(FX.emi)) return fxConfig(); const [hy, hm] = fxHoy().split("-").map(Number); FX.ed = { ...fxVacia(FX.emi), _rec: true, periodo: "1", proxima: frIso(hy, hm, frUltimo(hy, hm)), dia: "ultimo", hasta: "", activa: true, lineas: [{ d: "Cuota de asesoría {periodo}", c: "1", p: "", dto: "", iva: "21" }] }; fxPintaEditor(); setTimeout(frAyuda, 50); };
 window.frAbrir = function (id) { const r = (window.WFR || []).find((x) => x.id === id); if (!r) return; FX.ed = { ...JSON.parse(JSON.stringify(r)), _rec: true, estado: "borrador", tipo: "F" }; fxPintaEditor(); setTimeout(frAyuda, 50); };
 window.frDesdeFactura = function (id) {
   const f = (window.WFX || []).find((x) => x.id === id); if (!f) return;
@@ -5651,6 +5738,14 @@ window.frGuardar = async function () {
   await fbS("fact_recurrentes", id, d); closeM("fxModal"); FX.vista = "recurrentes"; showToast("✓ Cuota recurrente guardada"); setTimeout(fxRender, 200);
 };
 window.frPausar = async function (id) { const r = (window.WFR || []).find((x) => x.id === id); if (!r) return; await window.fsSetDoc(window.fsDoc(window.db, "fact_recurrentes", id), { activa: r.activa === false }, { merge: true }); setTimeout(fxRender, 150); };
+// Pone todas las cuotas del emisor el último día del mes (y su próxima fecha en el último día de ese mes)
+window.frUltimoTodas = async function (cid) {
+  const L = frDeEmisor(cid).filter((r) => r.activa !== false); if (!L.length) return;
+  if (!confirm("Se pondrán las " + L.length + " cuotas activas de este emisor el ÚLTIMO DÍA DEL MES (también la próxima fecha). ¿Seguir?")) return;
+  for (const r of L) { const [y, m] = String(r.proxima || fxHoy()).split("-").map(Number);
+    await window.fsSetDoc(window.fsDoc(window.db, "fact_recurrentes", r.id), { dia: "ultimo", proxima: frIso(y, m, frUltimo(y, m)), modificado: new Date().toISOString() }, { merge: true }); }
+  showToast("✓ " + L.length + " cuotas al último día del mes"); setTimeout(fxRender, 200);
+};
 window.frBorrar = async function (id) { if (!confirm("¿Borrar esta cuota recurrente? Las facturas ya hechas no se tocan.")) return; await fbD("fact_recurrentes", id); setTimeout(fxRender, 150); };
 // Crea los borradores de las cuotas vencidas y adelanta su próxima fecha
 window.frGenerar = async function (cid) {
