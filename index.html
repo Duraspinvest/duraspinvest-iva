@@ -5705,7 +5705,7 @@ window.frAyuda = function () {
 };
 function frHtml(cid) {
   const L = frDeEmisor(cid).sort((a, b) => String(a.proxima).localeCompare(String(b.proxima)));
-  let h = "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'><div style='font-size:12px;color:var(--gray-600);'>Facturas que se repiten (cuotas). El día que toca, a las 04:30, se preparan solos los borradores, te llega un aviso al móvil y una tarea en Despacho; tú los revisas, añades lo que haga falta y los emites.</div><div style='display:flex;gap:6px;'><button class='btn btn-secondary' onclick=\"frUltimoTodas('" + cid + "')\" title='Pone todas las cuotas de este emisor el último día del mes'>📅 Todas a último día del mes</button><button class='btn btn-primary' onclick='frNueva()'>+ Nueva cuota recurrente</button></div></div>";
+  let h = "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'><div style='font-size:12px;color:var(--gray-600);'>Facturas que se repiten (cuotas). El día que toca, a las 04:30, se preparan solos los borradores, te llega un aviso al móvil y una tarea en Despacho; tú los revisas, añades lo que haga falta y los emites.</div><div style='display:flex;gap:6px;'><button class='btn btn-secondary' onclick=\"frImportar('" + cid + "')\" title='Crea las cuotas recurrentes desde el Excel de clientes (columna Cuota)'>⬆ Importar cuotas (Excel)</button><button class='btn btn-secondary' onclick=\"frUltimoTodas('" + cid + "')\" title='Pone todas las cuotas de este emisor el último día del mes'>📅 Todas a último día del mes</button><button class='btn btn-primary' onclick='frNueva()'>+ Nueva cuota recurrente</button></div></div>";
   if (!L.length) return h + "<div class='empty'>No hay cuotas recurrentes. Crea una o, desde una factura emitida, pulsa 🔁.</div>";
   const per = (k) => (FR_PER.find((x) => x[0] === String(k)) || [, "?"])[1];
   return h + "<div class='card' style='padding:0;overflow:auto;'><table><thead><tr><th>Cliente</th><th>Concepto</th><th style='text-align:right;'>Total</th><th>Periodicidad</th><th>Próxima</th><th>Estado</th><th></th></tr></thead><tbody>" +
@@ -5746,6 +5746,61 @@ window.frUltimoTodas = async function (cid) {
     await window.fsSetDoc(window.fsDoc(window.db, "fact_recurrentes", r.id), { dia: "ultimo", proxima: frIso(y, m, frUltimo(y, m)), modificado: new Date().toISOString() }, { merge: true }); }
   showToast("✓ " + L.length + " cuotas al último día del mes"); setTimeout(fxRender, 200);
 };
+// ===== IMPORTAR CUOTAS desde el Excel de clientes (Nombre, NIF, Cuota, Concepto, Retención, Forma de pago, Notas).
+// ===== Necesita que las fichas de cliente ya existan (Clientes → ⬆ Importar). No duplica: si el cliente ya tiene cuota, la salta.
+// ===== Fecha de la primera factura: la que eliges; si en Notas pone «Enero 2027» (u otro mes y año), ese mes, último día.
+window.frImportar = function (cid) {
+  if (!fxEmisor(cid)) return fxConfig();
+  let inp = document.getElementById("frFile");
+  if (!inp) { inp = document.createElement("input"); inp.type = "file"; inp.id = "frFile"; inp.accept = ".xlsx,.xls,.csv,.ods"; inp.style.display = "none"; document.body.appendChild(inp); }
+  inp.value = ""; inp.onchange = () => frLeerCuotas(cid, inp); inp.click();
+};
+function frLeerCuotas(cid, inp) {
+  const file = inp.files && inp.files[0]; if (!file) return;
+  const rd = new FileReader();
+  rd.onload = async (ev) => {
+    try {
+      const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: "" });
+      const N = (h) => _impNorm(String(h || ""));
+      let hi = rows.findIndex((r) => r.some((h) => /^cuota/.test(N(h))) && r.some((h) => /^(nif|n i f|cif)/.test(N(h))));
+      if (hi < 0) throw new Error("no encuentro la fila de títulos con «NIF» y «Cuota».");
+      const cab = rows[hi].map(N), col = (re) => cab.findIndex((h) => re.test(h));
+      const C = { est: col(/^estado/), nom: col(/^nombre|razon/), nif: col(/^(nif|n i f|cif)/), cuota: col(/^cuota/), con: col(/^concepto/), ret: col(/retencion|irpf/), fp: col(/forma de pago/), nota: col(/^notas?/) };
+      const [hy, hm] = fxHoy().split("-").map(Number), def = frIso(hy, hm, frUltimo(hy, hm));
+      const f1 = prompt("Fecha de la PRIMERA factura de las cuotas (AAAA-MM-DD).\nLas que en Notas digan «Empieza: Enero 2027» (u otro mes) empezarán ese mes.", def);
+      if (!f1) return; if (!/^\d{4}-\d\d-\d\d$/.test(f1)) { alert("Fecha no válida. Usa AAAA-MM-DD."); return; }
+      const MES = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, octubre: 10, noviembre: 11, diciembre: 12 };
+      const hechas = new Set(frDeEmisor(cid).map((r) => r.receptorId)), crear = [], sinFicha = [], ya = [], sinCuota = [];
+      rows.slice(hi + 1).forEach((r) => {
+        const v = (k) => (C[k] < 0 ? "" : r[C[k]]), nom = String(v("nom") || "").trim(); if (!nom) return;
+        if (/baja/i.test(String(v("est")))) return;
+        const q = typeof v("cuota") === "number" ? v("cuota") : fxNum(v("cuota"));
+        if (!(q > 0)) { sinCuota.push(nom); return; }
+        const fi = ccBuscar(cid, String(v("nif") || ""), nom, true); if (!fi) { sinFicha.push(nom); return; }
+        if (hechas.has(fi.id)) { ya.push(nom); return; }
+        let prox = f1; const m = /empieza:\s*([a-záéíóú]+)\s+(\d{4})/i.exec(String(v("nota") || ""));
+        if (m && MES[m[1].toLowerCase()]) { const y = +m[2], mm = MES[m[1].toLowerCase()]; prox = frIso(y, mm, frUltimo(y, mm)); }
+        if (m && !MES[m[1].toLowerCase()]) { sinCuota.push(nom + " (" + m[1] + ")"); return; }
+        const con = String(v("con") || "Cuota mensual").trim(), ret = /^n/i.test(String(v("ret") || "Sí").trim()) ? "" : "15";
+        const fp = /domic/i.test(String(v("fp"))) ? "Domiciliación bancaria" : /efect/i.test(String(v("fp"))) ? "Efectivo" : "Transferencia bancaria";
+        crear.push({ fi, prox, d: { emisor: cid, receptorId: fi.id, lineas: [{ d: con + " {periodo}", c: "1", p: String(Math.round(q * 100) / 100), dto: "", iva: "21" }], retPct: ret, formaPago: fp, mencion: "", exencion: "E1", obs: "", periodo: "1", proxima: prox, dia: "ultimo", hasta: "", activa: true } });
+        hechas.add(fi.id);
+      });
+      const lista = crear.map((x) => "· " + x.fi.nombre + ": " + fxE(fxCalc(x.d).total) + " desde " + fxF(x.prox)).join("\n");
+      let msg = "Se crearán " + crear.length + " cuotas recurrentes:\n" + (lista || "(ninguna)");
+      if (ya.length) msg += "\n\nYa tienen cuota (no se tocan): " + ya.join(", ");
+      if (sinFicha.length) msg += "\n\nSIN FICHA de cliente (impórtalas antes en Clientes): " + sinFicha.join(", ");
+      if (sinCuota.length) msg += "\n\nSin cuota o pendientes (se saltan): " + sinCuota.join(", ");
+      if (!crear.length) { alert(msg); return; }
+      if (!confirm(msg + "\n\n¿Crear las cuotas?")) return;
+      const ahora = new Date().toISOString();
+      for (const [i, x] of crear.entries()) { const id = "fr" + Date.now() + "_" + i; await fbS("fact_recurrentes", id, { ...x.d, id, creado: ahora, modificado: ahora }); }
+      FX.vista = "recurrentes"; showToast("✓ " + crear.length + " cuotas recurrentes creadas"); setTimeout(fxRender, 250);
+    } catch (er) { alert("No se ha podido leer el archivo: " + er.message); }
+  };
+  rd.readAsArrayBuffer(file);
+}
 window.frBorrar = async function (id) { if (!confirm("¿Borrar esta cuota recurrente? Las facturas ya hechas no se tocan.")) return; await fbD("fact_recurrentes", id); setTimeout(fxRender, 150); };
 // Crea los borradores de las cuotas vencidas y adelanta su próxima fecha
 window.frGenerar = async function (cid) {
